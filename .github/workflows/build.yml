@@ -6,24 +6,21 @@ on:
       - main
     tags:
       - "v*"
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  packages: write
-
-# Serialize publishing so an older run cannot finish later and overwrite
-# latest with an older image. Every successful run publishes latest.
-concurrency:
-  group: publish-latest
-  cancel-in-progress: false
 
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      dsh_version: ${{ steps.dsh.outputs.version }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Read pinned DSH version
         id: dsh
@@ -31,14 +28,27 @@ jobs:
           version="$(node -p "require('./package.json').dependencies['@deepseek-ai/dsh']")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Validate release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          DSH_VERSION: ${{ steps.dsh.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected="v${DSH_VERSION}"
+          if [ "${GITHUB_REF_NAME}" != "${expected}" ]; then
+            echo "Release tag ${GITHUB_REF_NAME} does not match ${expected} from package.json" >&2
+            exit 1
+          fi
+
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Build amd64 image for smoke test
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           load: true
@@ -53,6 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run -d --name dsh-smoke \
+            --security-opt no-new-privileges:true \
             -e DSH_PUBLIC_URL=http://127.0.0.1:3080 \
             -e DSH_TRUSTED_HOSTS=127.0.0.1:3080 \
             -p 127.0.0.1:3080:3080 \
@@ -64,8 +75,9 @@ jobs:
           }
           trap cleanup EXIT
 
-          for _ in $(seq 1 60); do
-            if docker logs dsh-smoke 2>&1 | grep -q 'dsh web:'; then
+          for attempt in $(seq 1 60); do
+            logs="$(docker logs dsh-smoke 2>&1 || true)"
+            if grep -Eq 'dsh web: https?://.+[?&]token=' <<<"$logs"; then
               break
             fi
             if [ "$(docker inspect -f '{{.State.Running}}' dsh-smoke 2>/dev/null || true)" != "true" ]; then
@@ -75,13 +87,53 @@ jobs:
             sleep 2
           done
 
-          docker logs dsh-smoke 2>&1 | grep -q 'dsh web:'
-          code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:3080/)"
-          test "$code" = "401"
-          echo "Smoke test passed: Web UI is ready and requires authentication."
+          logs="$(docker logs dsh-smoke 2>&1 || true)"
+          grep -Eq 'dsh web: https?://.+[?&]token=' <<<"$logs"
+
+          for attempt in $(seq 1 30); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:3080/ || true)"
+            if [ "${code}" = "401" ]; then
+              echo 'Smoke test passed: Web UI is ready and requires authentication.'
+              break
+            fi
+            if [ "${attempt}" = "30" ]; then
+              echo "Smoke test failed: expected HTTP 401, got ${code}" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+
+      - name: Verify built-in healthcheck
+        run: docker exec dsh-smoke node /usr/local/bin/dsh-healthcheck.mjs
+
+      - name: Verify a usable Linux sandbox backend
+        shell: bash
+        run: docker exec -i -u node -w /opt/dsh dsh-smoke node --input-type=module < scripts/smoke-sandbox.mjs
+
+  publish:
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    # Serialize publishing so an older run cannot finish later and overwrite a tag.
+    concurrency:
+      group: publish-latest
+      cancel-in-progress: false
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -89,16 +141,18 @@ jobs:
 
       - name: Generate image tags and labels
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ghcr.io/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.verify.outputs.dsh_version }}
           tags: |
-            type=raw,value=latest
-            type=raw,value=${{ steps.dsh.outputs.version }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=${{ needs.verify.outputs.dsh_version }},enable=${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
             type=sha,prefix=sha-
 
       - name: Build and push multi-architecture image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/amd64,linux/arm64

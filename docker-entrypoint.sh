@@ -39,13 +39,16 @@ fi
 
 if [ -n "${DSH_TRUSTED_HOSTS:-}" ]; then
     old_ifs="${IFS}"
+    set -f
     IFS=,
     for authority in ${DSH_TRUSTED_HOSTS}; do
+        authority="$(printf '%s' "${authority}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
         if [ -n "${authority}" ]; then
             set -- "$@" --trusted-host "${authority}"
         fi
     done
     IFS="${old_ifs}"
+    set +f
 fi
 
 exec dsh "$@"

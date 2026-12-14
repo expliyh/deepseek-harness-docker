@@ -98,7 +98,7 @@ docker compose -f docker-compose.yaml logs -f deepseek-harness
 | `DSH_PORT` | `3080` | 容器内的监听端口。两个 Compose 文件也把它用作宿主机发布端口。 |
 | `DSH_BIND_ADDRESS` | `auto` | `auto` 会选择容器第一个非回环 IPv4 地址。也可以指定一个具体地址；`0.0.0.0` 等通配地址会被拒绝。 |
 | `DSH_PUBLIC_URL` | 未设置；Compose 为 `http://${DSH_HOST_IP}:${DSH_PORT}` | DSH 在启动链接中公布的浏览器访问基址，可包含路径前缀。设置它并不会授权该来源。 |
-| `DSH_TRUSTED_HOSTS` | 未设置；Compose 为 `${DSH_HOST_IP}:${DSH_PORT}` | DSH 的 Host/Origin 校验允许的 authority 列表，以逗号分隔（`host` 或 `host:port`）。不带端口的 host 会匹配任意端口。 |
+| `DSH_TRUSTED_HOSTS` | 未设置；Compose 为 `${DSH_HOST_IP}:${DSH_PORT}` | DSH 的 Host/Origin 校验允许的 authority 列表，以逗号分隔（`host` 或 `host:port`）。不带端口的 host 会匹配任意端口；条目两侧的空白会被忽略。 |
 | `TZ` | 未设置；Compose 设为 `Asia/Shanghai` | 容器时区。 |
 
 两个 Compose 文件都把 `DSH_HOST_IP` 和 `DSH_PORT` 作为宿主机侧的插值变量。例如，在与 Compose 文件同级的 `.env` 中写入：
@@ -119,8 +119,8 @@ Compose 随后会发布 `192.168.1.10:8080` 并映射到容器的 `3080` 端口�
 - **DSH 状态 — `dsh-home` → `/home/node/.dsh`。** DSH 的 profile、设置、会话和已保存的模型凭据存放在这里。更换容器时请保留此卷；删除它会丢失这些状态。
 - **Agent 工作区 — `dsh-workspace` → `/workspace`。** 这是提供给 DSH 的工作目录。如果其中保存了重要文件，请自行备份。
 - **权限。** 入口脚本以 root 准备这两个目录，然后通过 `gosu` 降权到 `node`（UID/GID 1000）再启动 DSH。如果绑定挂载宿主机上已有的目录，请确保 UID/GID 1000 可以读写。
-- **更新。** 拉取新镜像后，使用相同的卷重新创建容器即可。使用 `docker-compose.yaml` 时，运行 `docker compose -f docker-compose.yaml pull && docker compose -f docker-compose.yaml up -d`；使用 `compose.yaml` 进行本地源码构建时，运行 `git pull && docker compose up -d --build`。重新创建容器不会删除命名卷。`latest` 会在每次成功发布时更新；如果需要可预测的部署，请固定版本标签、`sha-*` 提交标签或镜像摘要。
-- **健康检查。** 内置健康检查会向绑定地址的 `/` 发起请求，并把未认证时预期的 `401` 以及 `2xx`/`3xx` 视为健康。可以用 `docker ps` 查看状态。对于快速开始中名为 `deepseek-harness` 的容器，可运行 `docker inspect --format '{{json .State.Health}}' deepseek-harness` 和 `docker logs deepseek-harness` 检查失败详情。
+- **更新。** 拉取新镜像后，使用相同的卷重新创建容器即可。使用 `docker-compose.yaml` 时，运行 `docker compose -f docker-compose.yaml pull && docker compose -f docker-compose.yaml up -d`；使用 `compose.yaml` 进行本地源码构建时，运行 `git pull && docker compose up -d --build`。重新创建容器不会删除命名卷。`latest` 跟随 `main` 的成功构建；DSH 版本标签仅由匹配的 `v*` 发布标签生成。如果需要可预测的部署，请固定版本标签、`sha-*` 提交标签或镜像摘要。
+- **健康检查。** 内置健康检查会向绑定地址的 `/` 发起请求，并把未认证时预期的 `401` 视为唯一健康响应。可以用 `docker ps` 查看状态。对于快速开始中名为 `deepseek-harness` 的容器，可运行 `docker inspect --format '{{json .State.Health}}' deepseek-harness` 和 `docker logs deepseek-harness` 检查失败详情。
 
 ## 远程访问
 
@@ -141,6 +141,10 @@ DSH 可以读取和修改工作区并执行命令，而且其 Web UI 默认使�
 
 DSH 有意拒绝通配地址监听。默认的 `DSH_BIND_ADDRESS=auto` 会在启动时解析出容器的非回环 IPv4 地址，因此进程可以在容器内监听，同时由 Docker 把端口发布到配置的宿主地址（默认 `127.0.0.1`）。
 
+### Linux 沙箱
+
+DSH 默认权限模式会把 shell 工具限制在工作区内。本镜像安装了 `bubblewrap`；当容器内基于命名空间的 `bwrap` 不可用时，DSH 会回退到内置的 Landlock 启动器。Landlock 依赖宿主内核，因此请在启用 Landlock 的内核上运行。如果两个后端都不可用，受限命令会以 `SANDBOX_UNAVAILABLE` 失败，而不是不加限制地执行；`danger-full-access` 权限预设会绕过沙箱。构建工作流会在构建出的镜像内探测沙箱后端。
+
 ## 构建与维护
 
 如需在本地从源码构建，请使用仓库自带的 [`compose.yaml`](compose.yaml)。它会从源码构建 `deepseek-harness-docker:local`：
@@ -151,9 +155,9 @@ cd deepseek-harness-docker
 docker compose up -d --build
 ```
 
-[构建工作流](.github/workflows/build.yml)会在向 `main` 推送、推送 `v*` 版本标签以及手动触发时运行。它会构建 amd64 镜像、启动冒烟测试容器、等待 `dsh web:` 出现，并要求未认证的根路径请求返回 `401`。校验通过后，它才会构建多架构镜像并推送到 `ghcr.io/expliyh/deepseek-harness-docker`。
+[构建工作流](.github/workflows/build.yml)会在向 `main` 推送、推送匹配的 `v*` 发布标签、手动触发以及创建拉取请求时运行。它会构建 amd64 镜像、启动冒烟测试容器、等待带认证凭据的 `dsh web:` 启动 URL，要求未认证的根路径请求返回 `401`，运行内置健康检查，并验证至少有一个可用的 Linux 沙箱后端。拉取请求只执行校验；其他运行随后会构建多架构镜像并推送到 `ghcr.io/expliyh/deepseek-harness-docker`。
 
-成功运行会更新 `latest` 标签，并发布 DSH 版本标签（`0.3.0-rc.2`）和 `sha-<commit>` 标签。工作流仅使用作用于当次运行的 `GITHUB_TOKEN`，仓库中没有保存镜像仓库凭据。[Dependabot](.github/dependabot.yml) 每周检查 Docker 基础镜像、npm 依赖和 GitHub Actions，并为更新创建拉取请求。
+向 `main` 的成功推送会发布 `latest` 和 `sha-<commit>`。`v*` 发布标签的名称必须等于 `v<DSH 版本>`，并会发布 DSH 版本标签和 `sha-<commit>`。手动触发会根据所选 ref 以相同规则发布。工作流仅使用作用于当次运行的 `GITHUB_TOKEN`，仓库中没有保存镜像仓库凭据。[Dependabot](.github/dependabot.yml) 每周检查 Docker 基础镜像、npm 依赖和 GitHub Actions，并为更新创建拉取请求。
 
 ## 问题与贡献
 

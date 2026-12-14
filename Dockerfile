@@ -1,21 +1,19 @@
 FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
 
-ARG DSH_VERSION=0.3.0-rc.2
-
 LABEL org.opencontainers.image.title="DeepSeek Harness Docker" \
       org.opencontainers.image.description="Container runtime for the official @deepseek-ai/dsh npm package" \
-      org.opencontainers.image.version="${DSH_VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git gosu procps tini \
+    && apt-get install -y --no-install-recommends bubblewrap ca-certificates git gosu procps tini \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/dsh
 
 COPY package.json package-lock.json ./
 
-RUN npm ci --omit=dev --no-audit --no-fund \
+RUN DSH_VERSION="$(node -p "require('./package.json').dependencies['@deepseek-ai/dsh']")" \
+    && npm ci --omit=dev --no-audit --no-fund \
     && test "$(node_modules/.bin/dsh --version)" = "${DSH_VERSION}" \
     && npm cache clean --force
 

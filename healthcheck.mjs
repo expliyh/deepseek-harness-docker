@@ -25,9 +25,9 @@ try {
   });
   await response.body?.cancel();
 
-  // DSH authenticates the root. 401 is the expected healthy status without a
-  // session; 2xx/3xx are also accepted for a session-aware probe.
-  if (response.status === 401 || (response.status >= 200 && response.status < 400)) {
+  // DSH authenticates the root and this probe sends no session cookie, so 401
+  // is the only healthy status. Accepting 2xx/3xx would hide an auth regression.
+  if (response.status === 401) {
     process.exit(0);
   }
   console.error(`dsh-healthcheck: unexpected HTTP ${response.status}`);

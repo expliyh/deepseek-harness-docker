@@ -98,7 +98,7 @@ Both methods set `DSH_BIND_ADDRESS=auto`, letting the entrypoint select the cont
 | `DSH_PORT` | `3080` | Listener port inside the container. Both Compose files also use it as the published host port. |
 | `DSH_BIND_ADDRESS` | `auto` | `auto` selects the container's first non-loopback IPv4 address. You can set one concrete address instead; wildcard addresses such as `0.0.0.0` are rejected. |
 | `DSH_PUBLIC_URL` | Unset; Compose: `http://${DSH_HOST_IP}:${DSH_PORT}` | Browser-facing base URL DSH advertises in its startup link. It may include a path prefix. Setting it does not authorize that origin. |
-| `DSH_TRUSTED_HOSTS` | Unset; Compose: `${DSH_HOST_IP}:${DSH_PORT}` | Comma-separated authorities (`host` or `host:port`) admitted by DSH's Host/Origin check. A host without a port matches any port. |
+| `DSH_TRUSTED_HOSTS` | Unset; Compose: `${DSH_HOST_IP}:${DSH_PORT}` | Comma-separated authorities (`host` or `host:port`) admitted by DSH's Host/Origin check. A host without a port matches any port; whitespace around entries is ignored. |
 | `TZ` | Unset; Compose sets `Asia/Shanghai` | Container timezone. |
 
 Both Compose files expose `DSH_HOST_IP` and `DSH_PORT` as host-side interpolation variables. For example, put the following in a `.env` file next to the Compose file:
@@ -119,8 +119,8 @@ Both data directories are declared as `VOLUME` in the image. The examples mount 
 - **DSH state — `dsh-home` → `/home/node/.dsh`.** Profiles, settings, sessions, and saved model credentials live here. Keep this volume across container replacements; removing it discards that state.
 - **Agent workspace — `dsh-workspace` → `/workspace`.** This is the working directory presented to DSH. Back it up if it holds important files.
 - **Permissions.** The entrypoint prepares both directories as root and then drops to `node` (UID/GID 1000) before starting DSH. If you bind-mount existing host directories, make sure UID/GID 1000 can read and write them.
-- **Updates.** Pull a newer image, then recreate the container with the same volumes. With `docker-compose.yaml`, run `docker compose -f docker-compose.yaml pull && docker compose -f docker-compose.yaml up -d`. For a local source build with `compose.yaml`, run `git pull && docker compose up -d --build`. Named volumes survive container recreation. `latest` is updated on every successful publish, so pin a version tag, a `sha-*` commit tag, or an image digest for predictable deployments.
-- **Health.** The built-in healthcheck requests `/` on the bound address and accepts `401` (the expected unauthenticated response) or a `2xx`/`3xx` response as healthy. Use `docker ps` to check status. For the container named `deepseek-harness` in the quick start, inspect failures with `docker inspect --format '{{json .State.Health}}' deepseek-harness` and `docker logs deepseek-harness`.
+- **Updates.** Pull a newer image, then recreate the container with the same volumes. With `docker-compose.yaml`, run `docker compose -f docker-compose.yaml pull && docker compose -f docker-compose.yaml up -d`. For a local source build with `compose.yaml`, run `git pull && docker compose up -d --build`. Named volumes survive container recreation. `latest` follows successful builds from `main`; the DSH version tag is published only by matching `v*` release tags. Pin a version tag, a `sha-*` commit tag, or an image digest for predictable deployments.
+- **Health.** The built-in healthcheck requests `/` on the bound address and treats only `401` (the expected unauthenticated response) as healthy. Use `docker ps` to check status. For the container named `deepseek-harness` in the quick start, inspect failures with `docker inspect --format '{{json .State.Health}}' deepseek-harness` and `docker logs deepseek-harness`.
 
 ## Remote access
 
@@ -141,6 +141,10 @@ The container's default command is `web`, which the entrypoint expands to `dsh -
 
 DSH intentionally refuses wildcard listeners. The default `DSH_BIND_ADDRESS=auto` resolves the container's non-loopback IPv4 address at startup, so the process can listen inside the container while Docker publishes the port on the configured host address (`127.0.0.1` by default).
 
+### Linux sandbox
+
+The default DSH permission mode confines shell tools to the workspace. This image installs `bubblewrap`; when namespace-based `bwrap` is unavailable inside the container, DSH falls back to its built-in Landlock launcher. Landlock depends on the host kernel, so run on a kernel with Landlock enabled. If neither backend is usable, confined commands fail with `SANDBOX_UNAVAILABLE` instead of running unconfined; the `danger-full-access` permission preset bypasses confinement. The build workflow probes the sandbox backends inside the built image.
+
 ## Image builds and maintenance
 
 To build locally from a checkout, use the bundled [`compose.yaml`](compose.yaml). It builds `deepseek-harness-docker:local` from source:
@@ -151,9 +155,9 @@ cd deepseek-harness-docker
 docker compose up -d --build
 ```
 
-The [build workflow](.github/workflows/build.yml) runs on pushes to `main`, `v*` version tags, and manual dispatches. It builds an amd64 image, starts a smoke container, waits for `dsh web:`, and requires the unauthenticated root request to return `401`. After that check passes, it builds and pushes the multi-architecture image to `ghcr.io/expliyh/deepseek-harness-docker`.
+The [build workflow](.github/workflows/build.yml) runs on pushes to `main`, matching `v*` release tags, manual dispatches, and pull requests. It builds an amd64 image, starts a smoke container, waits for the authenticated `dsh web:` launch URL, requires the unauthenticated root request to return `401`, runs the built-in healthcheck, and verifies that a Linux sandbox backend is usable. Pull requests stop after verification; other runs then build and push the multi-architecture image to `ghcr.io/expliyh/deepseek-harness-docker`.
 
-Successful runs update the `latest` tag and publish the DSH version tag (`0.3.0-rc.2`) and a `sha-<commit>` tag. The workflow uses the run-scoped `GITHUB_TOKEN`; no registry secret is stored in this repository. [Dependabot](.github/dependabot.yml) checks the Docker base image, npm dependencies, and GitHub Actions weekly and opens pull requests for updates.
+Successful pushes to `main` publish `latest` and `sha-<commit>`. A `v*` release tag must equal `v<DSH version>` and publishes the DSH version tag and `sha-<commit>`. Manual dispatches follow the selected ref in the same way. The workflow uses the run-scoped `GITHUB_TOKEN`; no registry secret is stored in this repository. [Dependabot](.github/dependabot.yml) checks the Docker base image, npm dependencies, and GitHub Actions weekly and opens pull requests for updates.
 
 ## Issues and contributions
 
