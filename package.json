@@ -1,0 +1,10 @@
+{
+  "name": "deepseek-harness-docker",
+  "version": "0.3.0-rc.2",
+  "private": true,
+  "description": "Reproducible container image for DeepSeek Harness (@deepseek-ai/dsh).",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.2"
+  }
+}

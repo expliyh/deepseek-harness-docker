@@ -1,0 +1,109 @@
+name: Build and publish container image
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+# Serialize publishing so an older run cannot finish later and overwrite
+# latest with an older image. Every successful run publishes latest.
+concurrency:
+  group: publish-latest
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Read pinned DSH version
+        id: dsh
+        run: |
+          version="$(node -p "require('./package.json').dependencies['@deepseek-ai/dsh']")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build amd64 image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          platforms: linux/amd64
+          push: false
+          tags: dsh-docker:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test image before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name dsh-smoke \
+            -e DSH_PUBLIC_URL=http://127.0.0.1:3080 \
+            -e DSH_TRUSTED_HOSTS=127.0.0.1:3080 \
+            -p 127.0.0.1:3080:3080 \
+            dsh-docker:smoke
+          cleanup() {
+            docker logs dsh-smoke 2>&1 \
+              | sed -E 's/([?&]token=)[^ &]+/\1[REDACTED]/g' || true
+            docker rm -f dsh-smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          for _ in $(seq 1 60); do
+            if docker logs dsh-smoke 2>&1 | grep -q 'dsh web:'; then
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' dsh-smoke 2>/dev/null || true)" != "true" ]; then
+              echo 'Container exited before it became ready' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+
+          docker logs dsh-smoke 2>&1 | grep -q 'dsh web:'
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:3080/)"
+          test "$code" = "401"
+          echo "Smoke test passed: Web UI is ready and requires authentication."
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ steps.dsh.outputs.version }}
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-architecture image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
