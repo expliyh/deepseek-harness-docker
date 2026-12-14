@@ -79,3 +79,23 @@ to:
 The workflow uses only the run-scoped `GITHUB_TOKEN`; no registry credential
 is stored in this repository. The workflow is included for future use and was
 not executed as part of the local-only setup.
+
+## Dependabot
+
+[`dependabot.yml`](.github/dependabot.yml) configures weekly version-update
+checks on Monday in the `Asia/Shanghai` timezone for:
+
+- **Docker**: the pinned Node.js base image in `Dockerfile`.
+- **npm**: `@deepseek-ai/dsh` and its locked dependencies.
+- **GitHub Actions**: action versions used by the build workflow.
+
+Minor and patch updates are grouped per ecosystem; major updates are proposed
+separately so they can be reviewed individually. npm uses the `increase`
+versioning strategy so an update can raise the exact DSH pin in `package.json`
+and refresh `package-lock.json`. Dependabot opens pull requests only; it does
+not merge changes or deploy to the NAS.
+
+Version-update configuration takes effect only after this repository is pushed
+to GitHub and Dependabot is enabled for it. Dependabot alerts and security
+updates are GitHub repository settings rather than YAML options and were not
+changed by this local-only setup.
