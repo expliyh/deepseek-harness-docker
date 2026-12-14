@@ -1,0 +1,33 @@
+# Runs the published DeepSeek Harness image from GitHub Container Registry.
+# Usage: docker compose -f docker-compose.yaml up -d
+name: deepseek-harness-docker
+
+services:
+  deepseek-harness:
+    image: ghcr.io/expliyh/deepseek-harness-docker:latest
+    restart: unless-stopped
+    ports:
+      - "${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}:3080"
+    environment:
+      DSH_HOME: /home/node/.dsh
+      DSH_PORT: "3080"
+      DSH_BIND_ADDRESS: auto
+      DSH_PUBLIC_URL: "http://${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}"
+      DSH_TRUSTED_HOSTS: "${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}"
+      TZ: Asia/Shanghai
+    volumes:
+      - dsh-home:/home/node/.dsh
+      - dsh-workspace:/workspace
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "node", "/usr/local/bin/dsh-healthcheck.mjs"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  dsh-home:
+  dsh-workspace:

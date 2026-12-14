@@ -1,95 +1,164 @@
 # DeepSeek Harness Docker
 
-An independent, reproducible container image for
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-(`@deepseek-ai/dsh`). This repository contains only the container packaging;
-it does not vendor or modify DSH.
+**English** | [简体中文](README.zh-CN.md)
 
-## Pinned components
+An independent container image for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`@deepseek-ai/dsh`). It runs the official npm package as a self-hosted Web UI with persistent state on `linux/amd64` and `linux/arm64`.
 
-| Component | Pin |
+This repository contains the container packaging only. It does not vendor, fork, or patch DSH, and it is not an official DeepSeek distribution. DSH is developer-preview software; read its [security notes](https://github.com/deepseek-ai/deepseek-harness/blob/master/SAFETY.md) before exposing it to other users.
+
+## Quick start
+
+Choose one of the following methods. Both default to publishing the Web UI on host loopback, keep data in persistent volumes, and use the same post-start setup.
+
+### Option 1: docker run
+
+Run the published image directly:
+
+```sh
+docker run -d \
+  --name deepseek-harness \
+  --restart unless-stopped \
+  --security-opt no-new-privileges:true \
+  -p 127.0.0.1:3080:3080 \
+  -e DSH_BIND_ADDRESS=auto \
+  -e DSH_PUBLIC_URL=http://127.0.0.1:3080 \
+  -e DSH_TRUSTED_HOSTS=127.0.0.1:3080 \
+  -v dsh-home:/home/node/.dsh \
+  -v dsh-workspace:/workspace \
+  ghcr.io/expliyh/deepseek-harness-docker:latest
+
+docker logs -f deepseek-harness
+```
+
+### Option 2: Docker Compose
+
+Save the following as the default filename, [`docker-compose.yaml`](docker-compose.yaml), and start it. This pulls the published image; no clone or local build is needed. Compose v2 is required.
+
+```yaml
+# Runs the published DeepSeek Harness image from GitHub Container Registry.
+# Usage: docker compose -f docker-compose.yaml up -d
+name: deepseek-harness-docker
+
+services:
+  deepseek-harness:
+    image: ghcr.io/expliyh/deepseek-harness-docker:latest
+    restart: unless-stopped
+    ports:
+      - "${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}:3080"
+    environment:
+      DSH_HOME: /home/node/.dsh
+      DSH_PORT: "3080"
+      DSH_BIND_ADDRESS: auto
+      DSH_PUBLIC_URL: "http://${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}"
+      DSH_TRUSTED_HOSTS: "${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}"
+      TZ: Asia/Shanghai
+    volumes:
+      - dsh-home:/home/node/.dsh
+      - dsh-workspace:/workspace
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "node", "/usr/local/bin/dsh-healthcheck.mjs"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  dsh-home:
+  dsh-workspace:
+```
+
+```sh
+docker compose -f docker-compose.yaml up -d
+docker compose -f docker-compose.yaml logs -f deepseek-harness
+```
+
+After either method, open the `dsh web:` URL printed in the logs to establish a browser session. The URL contains a launch credential; keep it private. Then open **Settings → Models** in the Web UI and add a provider and its credentials. No API key is built into the image.
+
+Both methods set `DSH_BIND_ADDRESS=auto`, letting the entrypoint select the container's non-loopback IPv4 address at startup. The Compose files derive the published host address, `DSH_PUBLIC_URL`, and `DSH_TRUSTED_HOSTS` from `DSH_HOST_IP` and `DSH_PORT`, which default to `127.0.0.1` and `3080`. See [Remote access](#remote-access) before changing the host address.
+
+## What is included
+
+| Component | Packaging choice |
 | --- | --- |
-| DSH | `@deepseek-ai/dsh@0.3.0-rc.2` via `package-lock.json` |
-| Node.js base | `node:26.13.1-bookworm-slim` with its index digest in `Dockerfile` |
-| Packaging license | `AGPL-3.0-only` |
-| Architectures | `linux/amd64`, `linux/arm64` |
+| DeepSeek Harness | `@deepseek-ai/dsh@0.3.0-rc.2`, installed from npm with `npm ci` using `package-lock.json`; the build checks `dsh --version` |
+| Node.js base | `node:26.13.1-bookworm-slim`, pinned by digest in [`Dockerfile`](Dockerfile) |
+| Published platforms | `linux/amd64`, `linux/arm64` |
+| Runtime user | Unprivileged `node` user (UID/GID 1000) |
+| State and workspace | `/home/node/.dsh` and `/workspace`, declared as `VOLUME` |
 
-DSH is developer-preview software. See the upstream
-[security notes](https://github.com/deepseek-ai/deepseek-harness/blob/master/SAFETY.zh.md).
-
-## Design
-
-- Runs `dsh --profile web --no-open` using the pinned npm package.
-- DSH refuses wildcard binds such as `0.0.0.0`. When `DSH_BIND_ADDRESS=auto`,
-  the entrypoint selects the container's concrete non-loopback IPv4 address at
-  startup. Use `DSH_PUBLIC_URL` for the browser-visible base URL and
-  `DSH_TRUSTED_HOSTS` (comma-separated authorities) for the Host/Origin fence.
-- The entrypoint prepares the two writable mounts as root, then drops to the
-  unprivileged `node` user through `gosu` before launching DSH.
-- Persistent state lives in `/home/node/.dsh`; the dedicated agent workspace is
-  `/workspace`.
-- No API key is baked into the image or Compose file. After first login, enter
-  the provider credential in the Web UI under **Settings → Models**.
-- The container healthcheck requests the bound root and accepts the expected
-  unauthenticated `401` as proof that the Web listener is alive.
-
-## Environment variables
+## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DSH_HOME` | `/home/node/.dsh` | Persistent DSH configuration and session state |
-| `DSH_PORT` | `3080` | Listener port inside the container |
-| `DSH_BIND_ADDRESS` | `auto` | `auto` chooses the container IPv4; or set one concrete local address |
-| `DSH_PUBLIC_URL` | unset | Browser-visible base URL printed in the startup link |
-| `DSH_TRUSTED_HOSTS` | unset | Comma-separated browser authorities accepted by DSH |
+| `DSH_HOST_IP` | `127.0.0.1` | Compose-only interpolation variable. Host IPv4 address used for the published port and for `DSH_PUBLIC_URL` and `DSH_TRUSTED_HOSTS`. |
+| `DSH_HOME` | `/home/node/.dsh` | DSH state directory inside the container. If you change it, mount the persistent volume at the new path. |
+| `DSH_PORT` | `3080` | Listener port inside the container. Both Compose files also use it as the published host port. |
+| `DSH_BIND_ADDRESS` | `auto` | `auto` selects the container's first non-loopback IPv4 address. You can set one concrete address instead; wildcard addresses such as `0.0.0.0` are rejected. |
+| `DSH_PUBLIC_URL` | Unset; Compose: `http://${DSH_HOST_IP}:${DSH_PORT}` | Browser-facing base URL DSH advertises in its startup link. It may include a path prefix. Setting it does not authorize that origin. |
+| `DSH_TRUSTED_HOSTS` | Unset; Compose: `${DSH_HOST_IP}:${DSH_PORT}` | Comma-separated authorities (`host` or `host:port`) admitted by DSH's Host/Origin check. A host without a port matches any port. |
+| `TZ` | Unset; Compose sets `Asia/Shanghai` | Container timezone. |
 
-## Local build
+Both Compose files expose `DSH_HOST_IP` and `DSH_PORT` as host-side interpolation variables. For example, put the following in a `.env` file next to the Compose file:
 
 ```sh
-docker compose up -d --build
-docker compose ps
-docker compose logs deepseek-harness
+DSH_HOST_IP=192.168.1.10
+DSH_PORT=8080
 ```
 
-The startup log contains a `dsh web:` link with a process credential. Treat
-that link as a secret. Log in and then configure a model API key in the UI.
+Compose then publishes `192.168.1.10:8080`, maps it to container port `3080`, and sets `DSH_PUBLIC_URL=http://192.168.1.10:8080` and `DSH_TRUSTED_HOSTS=192.168.1.10:8080`. `DSH_HOST_IP` must be a concrete IPv4 address that clients use to reach the host, not a hostname or wildcard address. Binding to a non-loopback address exposes the plain-HTTP Web UI on that interface, so do this only on a trusted network or behind a TLS proxy.
 
-The default Compose file binds the published port to `127.0.0.1` only. For
-access from another machine, use an SSH tunnel, a VPN, or a TLS reverse proxy;
-do not expose plain HTTP or the startup token to an untrusted network.
+For a plain `docker run`, `DSH_PORT` selects the in-container listener port; when you change the host address or port, update the `-p` mapping, `-e DSH_PUBLIC_URL`, and `-e DSH_TRUSTED_HOSTS` together.
 
-## GitHub Actions and GHCR publication
+## Data and lifecycle
 
-On pushes to `main`, version tags and manual dispatches,
-[`build.yml`](.github/workflows/build.yml) runs to:
+Both data directories are declared as `VOLUME` in the image. The examples mount named volumes over them so the data has stable names; without an explicit mount, Docker creates anonymous volumes.
 
-1. Build the amd64 image and verify `dsh --version` during the Docker build.
-2. Start a smoke container, wait for `dsh web:`, and require an unauthenticated
-   response of `401`.
-3. Build and push `linux/amd64` and `linux/arm64` images to
-   `ghcr.io/<owner>/<repository>`.
-4. Push the release-version and commit-SHA tags plus the moving `latest` tag on
-   every successful publish run, including default-branch pushes, version tags
-   and manual dispatches. A concurrency group keeps an older run from
-   finishing after a newer run and overwriting `latest`.
+- **DSH state — `dsh-home` → `/home/node/.dsh`.** Profiles, settings, sessions, and saved model credentials live here. Keep this volume across container replacements; removing it discards that state.
+- **Agent workspace — `dsh-workspace` → `/workspace`.** This is the working directory presented to DSH. Back it up if it holds important files.
+- **Permissions.** The entrypoint prepares both directories as root and then drops to `node` (UID/GID 1000) before starting DSH. If you bind-mount existing host directories, make sure UID/GID 1000 can read and write them.
+- **Updates.** Pull a newer image, then recreate the container with the same volumes. With `docker-compose.yaml`, run `docker compose -f docker-compose.yaml pull && docker compose -f docker-compose.yaml up -d`. For a local source build with `compose.yaml`, run `git pull && docker compose up -d --build`. Named volumes survive container recreation. `latest` is updated on every successful publish, so pin a version tag, a `sha-*` commit tag, or an image digest for predictable deployments.
+- **Health.** The built-in healthcheck requests `/` on the bound address and accepts `401` (the expected unauthenticated response) or a `2xx`/`3xx` response as healthy. Use `docker ps` to check status. For the container named `deepseek-harness` in the quick start, inspect failures with `docker inspect --format '{{json .State.Health}}' deepseek-harness` and `docker logs deepseek-harness`.
 
-The workflow uses only the run-scoped `GITHUB_TOKEN`; no registry credential
-is stored in this repository.
+## Remote access
 
-## Dependabot
+DSH can read and modify its workspace and run commands, and its Web UI uses plain HTTP by default. Do not publish its port directly to an untrusted network. Prefer an SSH tunnel or VPN, or place DSH behind a TLS-terminating reverse proxy.
 
-[`dependabot.yml`](.github/dependabot.yml) configures weekly version-update
-checks on Monday in the `Asia/Shanghai` timezone for:
+For a reverse proxy, configure all of the following:
 
-- **Docker**: the pinned Node.js base image in `Dockerfile`.
-- **npm**: `@deepseek-ai/dsh` and its locked dependencies.
-- **GitHub Actions**: action versions used by the build workflow.
+- Set `DSH_PUBLIC_URL` to the browser-visible base URL, including `https://` and any public path prefix.
+- Add the browser-visible authority to `DSH_TRUSTED_HOSTS`, for example `dsh.example.com` or `dsh.example.com:8443`. The public URL alone does not grant access through the Host/Origin check.
+- Preserve the browser's `Host` header, forward WebSocket upgrades, and strip any public path prefix before forwarding to the container's origin-root routes. Serving under a path prefix also requires the proxy to handle cookie scope and the trailing slash; see the upstream [reverse-proxy guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/public-deployments.md).
+- Expose only the proxy to the outside world, and terminate HTTPS there. The startup token and session cookie must not travel over untrusted plain HTTP.
 
-Minor and patch updates are grouped per ecosystem; major updates are proposed
-separately so they can be reviewed individually. npm uses the `increase`
-versioning strategy so an update can raise the exact DSH pin in `package.json`
-and refresh `package-lock.json`. Dependabot opens pull requests only; it does
-not merge changes or deploy to the NAS.
+With a Compose file, set `DSH_HOST_IP` for direct IP-based access. For a hostname or reverse proxy, keep the published port on loopback and change or override `DSH_PUBLIC_URL` and `DSH_TRUSTED_HOSTS` in the Compose file or a Compose override, then recreate the container.
 
-GitHub schedules these checks from the default branch. Dependabot alerts and
-security updates are GitHub repository settings rather than YAML options.
+## How it runs
+
+The container's default command is `web`, which the entrypoint expands to `dsh --profile web --no-open` with a concrete host, `DSH_PORT`, and the optional `--public-url` and `--trusted-host` flags. Extra arguments after `web` are passed through. Tini runs as PID 1, the entrypoint drops privileges with `gosu`, and the DSH process runs as `node`.
+
+DSH intentionally refuses wildcard listeners. The default `DSH_BIND_ADDRESS=auto` resolves the container's non-loopback IPv4 address at startup, so the process can listen inside the container while Docker publishes the port on the configured host address (`127.0.0.1` by default).
+
+## Image builds and maintenance
+
+To build locally from a checkout, use the bundled [`compose.yaml`](compose.yaml). It builds `deepseek-harness-docker:local` from source:
+
+```sh
+git clone https://github.com/expliyh/deepseek-harness-docker.git
+cd deepseek-harness-docker
+docker compose up -d --build
+```
+
+The [build workflow](.github/workflows/build.yml) runs on pushes to `main`, `v*` version tags, and manual dispatches. It builds an amd64 image, starts a smoke container, waits for `dsh web:`, and requires the unauthenticated root request to return `401`. After that check passes, it builds and pushes the multi-architecture image to `ghcr.io/expliyh/deepseek-harness-docker`.
+
+Successful runs update the `latest` tag and publish the DSH version tag (`0.3.0-rc.2`) and a `sha-<commit>` tag. The workflow uses the run-scoped `GITHUB_TOKEN`; no registry secret is stored in this repository. [Dependabot](.github/dependabot.yml) checks the Docker base image, npm dependencies, and GitHub Actions weekly and opens pull requests for updates.
+
+## Issues and contributions
+
+Open an issue or pull request here for packaging or documentation problems. Report bugs in DSH itself to the [upstream repository](https://github.com/deepseek-ai/deepseek-harness). Never include launch URLs, API keys, or private session data in an issue.
+
+## License
+
+The packaging in this repository is licensed under [`AGPL-3.0-only`](LICENSE). DeepSeek Harness is developed by DeepSeek and licensed separately under the MIT License; its notice is preserved in [`licenses/DEEPSEEK-HARNESS-MIT.txt`](licenses/DEEPSEEK-HARNESS-MIT.txt). Node.js, Debian packages, and npm dependencies retain their own licenses. See [`NOTICE.md`](NOTICE.md) for details.

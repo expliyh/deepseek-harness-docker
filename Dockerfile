@@ -28,6 +28,8 @@ ENV NODE_ENV=production \
 RUN mkdir -p "${DSH_HOME}" /workspace \
     && chown -R node:node "${DSH_HOME}" /workspace
 
+VOLUME ["/home/node/.dsh", "/workspace"]
+
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY healthcheck.mjs /usr/local/bin/dsh-healthcheck.mjs
 

@@ -8,13 +8,13 @@ services:
     image: deepseek-harness-docker:local
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${DSH_PORT:-3080}:3080"
+      - "${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}:3080"
     environment:
       DSH_HOME: /home/node/.dsh
       DSH_PORT: "3080"
       DSH_BIND_ADDRESS: auto
-      DSH_PUBLIC_URL: "http://127.0.0.1:${DSH_PORT:-3080}"
-      DSH_TRUSTED_HOSTS: "127.0.0.1:${DSH_PORT:-3080}"
+      DSH_PUBLIC_URL: "http://${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}"
+      DSH_TRUSTED_HOSTS: "${DSH_HOST_IP:-127.0.0.1}:${DSH_PORT:-3080}"
       TZ: Asia/Shanghai
     volumes:
       - dsh-home:/home/node/.dsh
