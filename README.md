@@ -5,9 +5,6 @@ An independent, reproducible container image for
 (`@deepseek-ai/dsh`). This repository contains only the container packaging;
 it does not vendor or modify DSH.
 
-> Local status: this repository was initialized locally. No GitHub remote was
-> created and no GitHub Actions run was triggered.
-
 ## Pinned components
 
 | Component | Pin |
@@ -63,8 +60,8 @@ do not expose plain HTTP or the startup token to an untrusted network.
 
 ## GitHub Actions and GHCR publication
 
-When pushed to GitHub, [`build.yml`](.github/workflows/build.yml) is designed
-to:
+On pushes to `main`, version tags and manual dispatches,
+[`build.yml`](.github/workflows/build.yml) runs to:
 
 1. Build the amd64 image and verify `dsh --version` during the Docker build.
 2. Start a smoke container, wait for `dsh web:`, and require an unauthenticated
@@ -77,8 +74,7 @@ to:
    finishing after a newer run and overwriting `latest`.
 
 The workflow uses only the run-scoped `GITHUB_TOKEN`; no registry credential
-is stored in this repository. The workflow is included for future use and was
-not executed as part of the local-only setup.
+is stored in this repository.
 
 ## Dependabot
 
@@ -95,7 +91,5 @@ versioning strategy so an update can raise the exact DSH pin in `package.json`
 and refresh `package-lock.json`. Dependabot opens pull requests only; it does
 not merge changes or deploy to the NAS.
 
-Version-update configuration takes effect only after this repository is pushed
-to GitHub and Dependabot is enabled for it. Dependabot alerts and security
-updates are GitHub repository settings rather than YAML options and were not
-changed by this local-only setup.
+GitHub schedules these checks from the default branch. Dependabot alerts and
+security updates are GitHub repository settings rather than YAML options.
