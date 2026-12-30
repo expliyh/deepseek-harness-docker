@@ -68,12 +68,6 @@ jobs:
             -e DSH_TRUSTED_HOSTS=127.0.0.1:3080 \
             -p 127.0.0.1:3080:3080 \
             dsh-docker:smoke
-          cleanup() {
-            docker logs dsh-smoke 2>&1 \
-              | sed -E 's/([?&]token=)[^ &]+/\1[REDACTED]/g' || true
-            docker rm -f dsh-smoke >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
 
           for attempt in $(seq 1 60); do
             logs="$(docker logs dsh-smoke 2>&1 || true)"
@@ -109,6 +103,14 @@ jobs:
       - name: Verify a usable Linux sandbox backend
         shell: bash
         run: docker exec -i -u node -w /opt/dsh dsh-smoke node --input-type=module < scripts/smoke-sandbox.mjs
+
+      - name: Show container logs and clean up
+        if: always()
+        shell: bash
+        run: |
+          docker logs dsh-smoke 2>&1 \
+            | sed -E 's/([?&]token=)[^ &]+/\1[REDACTED]/g' || true
+          docker rm -f dsh-smoke >/dev/null 2>&1 || true
 
   publish:
     needs: verify
